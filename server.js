@@ -8,6 +8,7 @@ const pgSession = require('connect-pg-simple')(session);
 const bcrypt    = require('bcryptjs');
 const crypto    = require('crypto');
 const path      = require('path');
+const fs        = require('fs');
 const rateLimit = require('express-rate-limit');
 const passport  = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
@@ -320,7 +321,88 @@ app.get('/otras-especialidades',page('otras-especialidades.html'));
 app.get('/visor-3d',            page('visor-3d.html'));
 app.get('/modelos-3d',          (req, res) => res.redirect(301, '/visor-3d')); // fusionada con /visor-3d
 app.get('/noticias',            page('noticias.html'));
-app.get('/noticias/:slug',      page('noticia.html'));
+/* Noticia: el servidor pone título, descripción y canónica en el HTML
+   (sin depender de JS) y devuelve 404 real si el slug no existe. */
+const NOTICIA_HTML = path.join(PUBLIC, 'noticia.html');
+const SITE_URL = 'https://www.eureqa3d.com';
+const escSeo = (s) => String(s).replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+app.get('/noticias/:slug', async (req, res, next) => {
+  try {
+    let html = await fs.promises.readFile(NOTICIA_HTML, 'utf8');
+    const { rows } = await db.query(
+      'SELECT title, excerpt, slug FROM news WHERE slug = $1 AND published = true',
+      [req.params.slug]);
+    if (!rows[0]) return res.status(404).type('html').send(html);
+
+    const n = rows[0];
+    const title = `${n.title} · Eureqa3D`;
+    const desc = (n.excerpt || 'Noticias sobre impresión 3D médica y modelado digital quirúrgico de Eureqa3D.').slice(0, 160);
+    html = html
+      .replace(/<title>[^<]*<\/title>/, `<title>${escSeo(title)}</title>`)
+      .replace(/<meta name="description"[^>]*>/, `<meta name="description" content="${escSeo(desc)}" />`)
+      .replace('</head>', `  <link rel="canonical" href="${SITE_URL}/noticias/${escSeo(n.slug)}" />\n</head>`);
+    res.type('html').send(html);
+  } catch (e) { next(e); }
+});
+
+/* ── Redirecciones de la web antigua (WordPress, 2017-2019) ──────
+   Google tiene indexadas URLs con permalink de fecha (/AAAA/MM/DD/slug/),
+   /category/, /tag/, /author/ y /feed/. Sin esto devuelven 404.
+   Los slugs de la BD están truncados a ~80 caracteres, por eso se busca
+   la noticia cuyo slug es prefijo del slug antiguo. */
+const LEGACY_SLUG_OVERRIDES = {
+  'eureqa3d-en-el-40o-congreso-nacional-de-la-sociedad-espanola-de-medicina-y-cirugia-del-pie-y-tobillo-semcpt':
+    'eureqa3d-en-el-40-congreso-nacional-de-la-sociedad-espanola-de-medicina-y-cirugi',
+  'jesus-corbacho-premiado-por-la-revista-forbes': 'jesus-corbacho-premio-forbes-2018',
+};
+
+const legacyNewsRedirect = async (req, res, next) => {
+  const { y, m, d, slug } = req.params;
+  if (!/^\d{4}$/.test(y) || !/^\d{2}$/.test(m) || !/^\d{2}$/.test(d)) return next();
+  try {
+    const { rows } = await db.query(
+      `SELECT slug FROM news
+        WHERE published = true AND $1 LIKE slug || '%'
+        ORDER BY length(slug) DESC LIMIT 1`,
+      [LEGACY_SLUG_OVERRIDES[slug] || slug]);
+    if (!rows[0]) return next();
+    res.redirect(301, `/noticias/${rows[0].slug}`);
+  } catch (e) { next(e); }
+};
+app.get('/:y/:m/:d/:slug', legacyNewsRedirect);
+app.get('/:y/:m/:d/:slug/feed', legacyNewsRedirect);
+
+app.get(['/category/{*path}', '/tag/{*path}', '/author/{*path}'], (req, res) =>
+  res.status(410).type('text/plain').send('Gone'));
+app.get('/politica-de-cookies', (req, res) => res.redirect(301, '/politica-cookies'));
+
+/* Sitemap dinámico: páginas públicas indexables + cada noticia publicada.
+   Las páginas noindex (aviso legal, privacidad, cookies) no van aquí. */
+const SITEMAP_PAGES = [
+  ['/', '1.0', 'weekly'], ['/quienes-somos', '0.9', 'monthly'],
+  ['/metodo-eureqa', '0.9', 'monthly'], ['/traumatologia', '0.9', 'monthly'],
+  ['/otras-especialidades', '0.8', 'monthly'], ['/visor-3d', '0.9', 'weekly'],
+  ['/contacto', '0.8', 'monthly'], ['/noticias', '0.7', 'weekly'], ['/faq', '0.8', 'monthly'],
+];
+app.get('/sitemap.xml', async (req, res, next) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT slug, COALESCE(published_at, created_at) AS lastmod
+         FROM news WHERE published = true ORDER BY published_at DESC NULLS LAST`);
+    const day = (dt) => new Date(dt).toISOString().slice(0, 10);
+    const entries = [
+      ...SITEMAP_PAGES.map(([p, prio, freq]) =>
+        `  <url><loc>${SITE_URL}${p}</loc><changefreq>${freq}</changefreq><priority>${prio}</priority></url>`),
+      ...rows.map(r =>
+        `  <url><loc>${SITE_URL}/noticias/${escSeo(r.slug)}</loc><lastmod>${day(r.lastmod)}</lastmod><changefreq>monthly</changefreq><priority>0.6</priority></url>`),
+    ];
+    res.type('application/xml').send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join('\n')}\n</urlset>\n`);
+  } catch (e) { next(e); }
+});
+
 app.get('/contacto',            page('contacto.html'));
 app.get('/faq',                 page('faq.html'));
 app.get('/aviso-legal',         page('aviso-legal.html'));
