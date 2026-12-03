@@ -85,6 +85,21 @@
   .opp-item-resumen { font-size: .88rem; color: var(--ink-soft); margin: .5rem 0 0; }
   .opp-item a { color: var(--teal-700); text-decoration: none; }
   .opp-item a:hover { text-decoration: underline; }
+
+  .control-row { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  .control-estado { font-family: var(--head); font-weight: 700; font-size: 1.05rem; }
+  .control-estado--on  { color: var(--green-dark); }
+  .control-estado--off { color: #b3261e; }
+  .control-meta { font-size: .82rem; color: var(--muted); }
+  .control-btn {
+    margin-left: auto; border: 0; border-radius: 10px; padding: .6rem 1.1rem; cursor: pointer;
+    font: inherit; font-weight: 700; color: #fff; background: var(--teal-700);
+  }
+  .control-btn--reanudar { background: var(--green); }
+  .control-btn--pausar   { background: var(--orange); }
+  .control-btn:hover:not(:disabled) { filter: brightness(.94); }
+  .control-btn:disabled { opacity: .5; cursor: default; }
+  .control-error { color: #b3261e; font-size: .85rem; margin: .6rem 0 0; }
 </style>
 </head>
 <body>
@@ -92,6 +107,19 @@
   <a class="back-link" href="/admin">&larr; Volver al panel</a>
   <h1>Ejecuciones del pipeline</h1>
   <p class="lead">Cada columna de país enlaza a la fuente oficial que se scrapea. En cada celda: licitaciones <strong>encontradas</strong> / <strong>oportunidades</strong> detectadas por la IA. Pasa el ratón por una celda para ver el detalle (fuente, estado, error si lo hubo).</p>
+
+  <div class="card">
+    <h2>Ejecución automática</h2>
+    <div class="control-row">
+      <div>
+        <div id="control-estado" class="control-estado">Cargando…</div>
+        <div id="control-meta" class="control-meta"></div>
+      </div>
+      <button id="control-btn" class="control-btn" disabled>…</button>
+    </div>
+    <p id="control-error" class="control-error" hidden></p>
+    <p class="update-note">Pausar detiene la ingesta y el análisis diarios. No borra nada y se puede reanudar en cualquier momento. Pausado, la ejecución del cron sale sin hacer nada.</p>
+  </div>
 
   <div class="card">
     <h2 id="anual-titulo">Resumen anual</h2>
@@ -121,5 +149,70 @@
 </div>
 
 <script src="/assets/ejecuciones.js"></script>
+<script>
+(function () {
+  const estadoEl = document.getElementById('control-estado');
+  const metaEl = document.getElementById('control-meta');
+  const btn = document.getElementById('control-btn');
+  const errEl = document.getElementById('control-error');
+  let activo = null;
+
+  function fmtFecha(iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
+  }
+
+  function pinta(c) {
+    activo = c.activo;
+    estadoEl.textContent = c.activo ? 'Activa: el cron diario ejecuta la ingesta y el análisis' : 'Pausada: el cron diario no ejecuta nada';
+    estadoEl.className = 'control-estado ' + (c.activo ? 'control-estado--on' : 'control-estado--off');
+    const quien = c.actualizado_por ? ' por ' + c.actualizado_por : '';
+    metaEl.textContent = c.actualizado_en ? 'Último cambio ' + fmtFecha(c.actualizado_en) + quien : '';
+    btn.textContent = c.activo ? 'Pausar ejecuciones' : 'Reanudar ejecuciones';
+    btn.className = 'control-btn ' + (c.activo ? 'control-btn--pausar' : 'control-btn--reanudar');
+    btn.disabled = false;
+  }
+
+  async function cargar() {
+    try {
+      const r = await fetch('/api/licitaciones/control', { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      pinta(await r.json());
+    } catch (e) {
+      estadoEl.textContent = 'No se pudo leer el estado de la ejecución automática';
+      estadoEl.className = 'control-estado control-estado--off';
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  }
+
+  btn.addEventListener('click', async () => {
+    if (activo === null) return;
+    const siguiente = !activo;
+    const confirmacion = siguiente
+      ? '¿Reanudar la ejecución automática del pipeline?'
+      : '¿Pausar la ejecución automática del pipeline? Las próximas noches no se ingerirá ni analizará nada hasta reanudarla.';
+    if (!window.confirm(confirmacion)) return;
+    btn.disabled = true;
+    errEl.hidden = true;
+    try {
+      const r = await fetch('/api/licitaciones/control', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activo: siguiente }),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      pinta(await r.json());
+    } catch (e) {
+      errEl.textContent = 'No se pudo cambiar el estado: ' + e.message;
+      errEl.hidden = false;
+      btn.disabled = false;
+    }
+  });
+
+  cargar();
+})();
+</script>
 </body>
 </html>
