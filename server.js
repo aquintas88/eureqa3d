@@ -955,6 +955,47 @@ function sumarPorFuente(rows, campoValor) {
   return porFuente;
 }
 
+/* ── Interruptor de ejecución del pipeline (pausar / reanudar) ─
+   Lo lee el cron de Eureqa3DContratacion (src/run_daily.py) al arrancar; si está
+   pausado, sale sin ejecutar nada. Fila única en licitaciones.pipeline_control. */
+async function ensurePipelineControl() {
+  await db.query('CREATE SCHEMA IF NOT EXISTS licitaciones');
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS licitaciones.pipeline_control (
+      id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+      activo BOOLEAN NOT NULL DEFAULT TRUE,
+      actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      actualizado_por TEXT
+    )`);
+  await db.query('INSERT INTO licitaciones.pipeline_control (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+}
+
+app.get('/api/licitaciones/control', requireLicitacionesAccess, async (req, res, next) => {
+  try {
+    const { rows } = await db.query(
+      'SELECT activo, actualizado_en, actualizado_por FROM licitaciones.pipeline_control WHERE id = 1'
+    );
+    res.json(rows[0] || { activo: true, actualizado_en: null, actualizado_por: null });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/licitaciones/control', requireLicitacionesAccess, async (req, res, next) => {
+  try {
+    if (typeof req.body?.activo !== 'boolean') {
+      return res.status(400).json({ error: 'Se esperaba { activo: true | false }' });
+    }
+    const usuario = req.session?.user?.email || req.session?.user?.name || 'desconocido';
+    const { rows } = await db.query(
+      `UPDATE licitaciones.pipeline_control
+          SET activo = $1, actualizado_en = NOW(), actualizado_por = $2
+        WHERE id = 1
+        RETURNING activo, actualizado_en, actualizado_por`,
+      [req.body.activo, usuario]
+    );
+    res.json(rows[0]);
+  } catch (err) { next(err); }
+});
+
 app.get('/api/licitaciones/ejecuciones', requireLicitacionesAccess, async (req, res, next) => {
   try {
     const ahora = new Date();
@@ -1355,6 +1396,7 @@ app.listen(PORT, () => {
   console.log(`✅  Eureqa3D → http://localhost:${PORT}`);
   console.log(`🔐  Panel privado → http://localhost:${PORT}/admin`);
   ensureSchema().catch(err => console.error('Schema error:', err.message));
+  ensurePipelineControl().catch(err => console.error('Control pipeline:', err.message));
 
   // Revisa cada 5 min si hay nuevas oportunidades (encaje alto/medio) para darlas
   // de alta en el kanban y avisar por email, sin depender de que alguien abra el panel.
